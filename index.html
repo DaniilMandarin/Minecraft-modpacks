@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сборки и моды Minecraft</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  /* Цвета. Telegram подставит свои, вторые значения нужны для обычного браузера */
+  :root {
+    --bg: var(--tg-theme-bg-color, #17191c);
+    --card: var(--tg-theme-secondary-bg-color, #22262b);
+    --text: var(--tg-theme-text-color, #f2f4f5);
+    --muted: var(--tg-theme-hint-color, #98a2ab);
+    --grass: #3f9b4f;
+    --line: color-mix(in srgb, var(--muted) 30%, transparent);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.45 system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 1; padding: 12px 16px; background: var(--bg);
+           border-bottom: 1px solid var(--line); }
+  input, select, button { font: inherit; color: inherit; }
+  #search, select { width: 100%; min-height: 44px; padding: 0 12px; background: var(--card);
+           border: 1px solid var(--line); border-radius: 8px; }
+  nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-bottom: 8px; }
+  nav button { min-height: 40px; padding: 0 2px; border-color: transparent; font-size: 14px; color: var(--muted); }
+  nav button[aria-pressed=true] { background: var(--card); color: var(--text); font-weight: 600; }
+  .filters { display: flex; gap: 8px; margin-top: 8px; }
+  main { max-width: 640px; margin: 0 auto; padding: 16px; }
+  .card { padding: 14px; margin-bottom: 12px; background: var(--card); border-radius: 12px; }
+  .top { display: flex; gap: 12px; }
+  .top img { width: 64px; height: 64px; flex: none; border-radius: 8px; object-fit: cover;
+             background: var(--line); }
+  .top div { min-width: 0; }
+  h2 { margin: 0; font-size: 17px; line-height: 1.25; overflow-wrap: anywhere; }
+  .info { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+  .about { margin: 10px 0 12px; font-size: 15px; overflow-wrap: anywhere; }
+  .actions { display: flex; gap: 8px; }
+  button { min-height: 44px; padding: 0 14px; border: 1px solid var(--line);
+           border-radius: 8px; background: transparent; cursor: pointer; }
+  .want { flex: 1; border-color: var(--grass); background: var(--grass); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--grass); outline-offset: 2px; }
+  #note { margin: 24px 0; text-align: center; color: var(--muted); }
+  #more, #curse { display: block; width: 100%; margin-top: 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <nav id="kinds" aria-label="Что ищем">
+    <button data-kind="modpack">Сборки</button>
+    <button data-kind="mod">Моды</button>
+    <button data-kind="resourcepack">Текстуры</button>
+    <button data-kind="shader">Шейдеры</button>
+  </nav>
+  <input id="search" type="search" placeholder="Поиск, лучше по-английски: create" aria-label="Поиск">
+  <div class="filters">
+    <select id="loader" aria-label="Загрузчик">
+      <option value="">Загрузчик</option>
+      <option value="forge">Forge</option>
+      <option value="neoforge">NeoForge</option>
+      <option value="fabric">Fabric</option>
+    </select>
+    <select id="version" aria-label="Версия Minecraft">
+      <option value="">Любая версия</option>
+      <option>1.21.1</option><option>1.20.1</option><option>1.19.2</option>
+      <option>1.18.2</option><option>1.16.5</option><option>1.12.2</option>
+    </select>
+  </div>
+</header>
+<main>
+  <p id="hint" class="info" hidden>Это ставится на твой компьютер, а не на сервер. Скачай и включи в настройках игры.</p>
+  <div id="list"></div>
+  <p id="note" role="status"></p>
+  <button id="more" hidden>Показать ещё</button>
+  <button id="curse">Искать на CurseForge</button>
+</main>
+<script>
+const tg = window.Telegram?.WebApp;
+const inBot = Boolean(tg && tg.platform !== "unknown");
+const $ = (id) => document.getElementById(id);
+const LOADERS = ["forge", "neoforge", "fabric"];
+const PAGE = 20;
+// у каждого раздела свой адрес на Modrinth и CurseForge; forServer: можно ли просить для сервера
+const KINDS = {
+  modpack: { forServer: true, curse: "modpacks" },
+  mod: { forServer: true, curse: "mc-mods" },
+  resourcepack: { forServer: false, curse: "texture-packs" },
+  shader: { forServer: false, curse: "shaders" },
+};
+const serverVersion = new URLSearchParams(location.search).get("v") || "";  // передаёт бот
+let kind = "modpack", offset = 0, request = 0;
+
+tg?.ready();
+tg?.expand();
+
+function element(tag, className, text) {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text) e.textContent = text;  // textContent, а не innerHTML: чужой текст не станет кодом
+  return e;
+}
+
+function open(url) {
+  if (inBot) tg.openLink(url); else window.open(url, "_blank", "noopener");
+}
+
+function want(pack) {
+  tg.showConfirm(`Попросить «${pack.title}» для своего сервера?`, (yes) => {
+    if (yes) tg.sendData(pack.project_id);  // уходит боту, страница закрывается
+  });
+}
+
+function card(pack) {
+  const box = element("article", "card"), top = element("div", "top"), words = element("div");
+  const icon = element("img");
+  icon.alt = "";
+  icon.loading = "lazy";
+  if (pack.icon_url) icon.src = pack.icon_url;
+  const loaders = pack.categories.filter((c) => LOADERS.includes(c)).join(", ");
+  const versions = pack.versions.slice(-3).reverse().join(", ");
+  words.append(
+    element("h2", "", pack.title),
+    element("p", "info", [loaders, versions].filter(Boolean).join(" · ")),
+    element("p", "info", `${pack.downloads.toLocaleString("ru")} скачиваний · ${pack.author}`));
+  top.append(icon, words);
+
+  const actions = element("div", "actions");
+  const page = `https://modrinth.com/${pack.project_type}/${encodeURIComponent(pack.slug)}`;
+  if (KINDS[pack.project_type]?.forServer) {
+    const ask = element("button", "want", "Хочу на сервер");
+    ask.disabled = !inBot;
+    ask.onclick = () => want(pack);
+    const more = element("button", "", "Подробнее");
+    more.onclick = () => open(page);
+    actions.append(ask, more);
+  } else {
+    const get = element("button", "want", "Скачать себе");
+    get.onclick = () => open(page + "/versions");
+    actions.append(get);
+  }
+  box.append(top, element("p", "about", pack.description), actions);
+  return box;
+}
+
+async function load(fresh) {
+  const mine = ++request;  // если человек печатает дальше, старый ответ не нужен
+  if (fresh) { offset = 0; $("list").replaceChildren(); }
+  $("more").hidden = true;
+  $("note").textContent = "Ищу…";
+  const query = $("search").value.trim(), loader = $("loader").value, version = $("version").value;
+  const facets = [[`project_type:${kind}`]];
+  if (KINDS[kind].forServer) {
+    facets.push(["server_side:required", "server_side:optional"],
+                loader ? [`categories:${loader}`] : LOADERS.map((l) => `categories:${l}`));
+  }
+  if (version) facets.push([`versions:${version}`]);
+  const params = new URLSearchParams({
+    query, facets: JSON.stringify(facets), limit: PAGE, offset,
+    index: query ? "relevance" : "downloads" });
+  try {
+    const answer = await fetch("https://api.modrinth.com/v2/search?" + params);
+    if (!answer.ok) throw new Error(answer.status);
+    const data = await answer.json();
+    if (mine !== request) return;
+    $("list").append(...data.hits.map(card));
+    offset += data.hits.length;
+    $("more").hidden = !data.hits.length || offset >= data.total_hits;
+    $("note").textContent = !offset ? "Ничего не нашлось. Попробуй другое слово или убери фильтры."
+      : inBot || !KINDS[kind].forServer ? "" : "Чтобы попросить что-то на сервер, открой эту страницу кнопкой в боте.";
+  } catch {
+    if (mine === request) $("note").textContent = "Modrinth не отвечает. Проверь интернет и попробуй ещё раз.";
+  }
+}
+
+let timer;
+$("search").oninput = () => { clearTimeout(timer); timer = setTimeout(() => load(true), 400); };
+$("loader").onchange = $("version").onchange = () => load(true);
+$("more").onclick = () => load(false);
+$("curse").onclick = () => open("https://www.curseforge.com/minecraft/search?class=" + KINDS[kind].curse + "&search="
+  + encodeURIComponent($("search").value.trim()));
+
+function show(next) {
+  kind = next;
+  for (const b of $("kinds").children) b.setAttribute("aria-pressed", b.dataset.kind === kind);
+  $("loader").hidden = !KINDS[kind].forServer;
+  $("hint").hidden = KINDS[kind].forServer;
+  // моды должны совпадать с версией сервера, поэтому сразу её выбираем
+  if (kind === "mod" && serverVersion) $("version").value = serverVersion;
+  load(true);
+}
+$("kinds").onclick = (e) => e.target.dataset.kind && show(e.target.dataset.kind);
+if (/^[0-9.]+$/.test(serverVersion) && ![...$("version").options].some((o) => o.value === serverVersion)) {
+  $("version").append(new Option(serverVersion));
+}
+show("modpack");
+</script>
+</body>
+</html>
